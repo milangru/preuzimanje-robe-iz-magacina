@@ -31,8 +31,54 @@ $('demoBtn').onclick=useDemo;$('clearBtn').onclick=()=>{if(confirm('Obrisati tre
 $('pdfFile').onchange=async e=>{let file=e.target.files[0];if(!file)return;if(!window.pdfjsLib){alert('PDF biblioteka nije učitana. Proverite internet vezu.');return}try{$('parseMsg').textContent='Čitam PDF...';pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';let pdf=await pdfjsLib.getDocument({data:await file.arrayBuffer()}).promise,lines=[];for(let p=1;p<=pdf.numPages;p++){let page=await pdf.getPage(p),c=await page.getTextContent(),groups={};for(let it of c.items){if(!it.str?.trim())continue;let y=Math.round(it.transform[5]);(groups[y]??=[]).push({x:it.transform[4],s:it.str.trim()})}for(let y of Object.keys(groups).sort((a,b)=>b-a)){let a=groups[y].sort((a,b)=>a.x-b.x);lines.push(a.map(z=>z.s).join(' ').replace(/\s+/g,' ').trim())}}let full=lines.join('\n'),items=[];for(let line of lines){let m=line.match(/^\s*(\d{1,3})\s+(\d{6,8})\s+(.+?)\s+(KOM|SET|M)\s+([\d.,]+)\s*$/i);if(m)items.push({no:+m[1],code:m[2],name:m[3].trim(),unit:m[4].toUpperCase(),qty:Number(m[5].replace(',','.')),got:0,barcode:''})}let num=(full.match(/NALOG ZA PRENOS ZALIHA broj\s+(\d+)/i)||[])[1]||'';let date=(full.match(/Datum dokumenta:\s*([\d.]+)/i)||[])[1]||'';let note=(full.match(/Napomena:\s*([^\r\n]+)/i)||[])[1]?.trim()||'';let route=(full.match(/iz skladišta\s+(.+?)\s+u skladište\s+(.+)/i)||[]);if(!items.length){$('parseMsg').textContent='Automatsko čitanje nije uspelo. Možete ručno učitati JSON evidenciju; PDF parser će se doraditi prema ovom formatu.';return}state={order:{number:num,date,note,from:route[1]||'',to:route[2]||'',filename:file.name},items};$('parseMsg').textContent='Prepoznato '+items.length+' stavki. Proverite da li su sve stavke ispravno učitane.';render()}catch(err){console.error(err);$('parseMsg').textContent='Greška pri čitanju PDF-a: '+err.message}};
 function safePart(v){return String(v||'').trim().replace(/[^a-zA-Z0-9_-]+/g,'-').replace(/^-+|-+$/g,'')}function exportBase(){return [safePart(state.order.note),safePart(state.order.number)].filter(Boolean).join('-')||'evidencija'}function download(name,blob){let a=document.createElement('a'),u=URL.createObjectURL(blob);a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),1500)}$('exportJson').onclick=()=>download(exportBase()+'.json',new Blob([JSON.stringify(state,null,2)],{type:'application/json'}));$('importJson').onchange=async e=>{let f=e.target.files[0];if(!f)return;try{let s=JSON.parse(await f.text());if(!Array.isArray(s.items)||!s.order)throw Error('Neispravan format evidencije');state=s;render();$('parseMsg').textContent='Evidencija je uspešno uvezena.'}catch(err){alert('Uvoz nije uspeo: '+err.message)}e.target.value=''};
 $('exportXlsx').onclick=()=>{if(!state.items.length)return alert('Nema podataka za izvoz.');if(!window.XLSX)return alert('Excel biblioteka nije učitana.');let data=state.items.map(i=>({'R.B.':i.no,'Šifra artikla':i.code,'Naziv':i.name,'Jedinica mere':i.unit,'Traženo':i.qty,'Preuzeto':i.got,'Ostalo':Math.max(0,i.qty-i.got),'Status':status(i)==='done'?'Preuzeto':status(i)==='partial'?'Delimično':'Nije preuzeto','Bar-kod':i.barcode||''}));let wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(data),'Preuzimanje');XLSX.writeFile(wb,exportBase()+'.xlsx')};
-$('exportPdf').onclick=()=>{if(!state.items.length)return alert('Nema podataka za izvoz.');if(!window.jspdf)return alert('PDF biblioteka nije učitana.');let {jsPDF}=window.jspdf,doc=new jsPDF({orientation:'landscape'});doc.setFont('helvetica');doc.setFontSize(16);doc.text('Evidencija preuzimanja robe',14,15);doc.setFontSize(10);doc.text('Lokacija: '+(state.order.note||'-')+'    Nalog: '+(state.order.number||'-')+'    Datum: '+(state.order.date||'-'),14,22);let y=32;doc.text('RB    Sifra         Naziv / opis                                      JM     Trazeno    Preuzeto    Ostalo    Status',14,y);y+=7;state.items.forEach(i=>{if(y>190){doc.addPage();y=15}let line=`${i.no}    ${i.code}    ${i.name.slice(0,48)}    ${i.unit}    ${i.qty}    ${i.got}    ${Math.max(0,i.qty-i.got)}    ${status(i)==='done'?'Preuzeto':status(i)==='partial'?'Delimicno':'Nije preuzeto'}`;doc.text(line,14,y);y+=6});doc.save(exportBase()+'.pdf')};
+$('exportPdf').onclick=()=>{
+ if(!state.items.length)return alert('Nema podataka za izvoz.');
+ if(!window.jspdf)return alert('PDF biblioteka nije učitana.');
+ const {jsPDF}=window.jspdf,doc=new jsPDF({orientation:'landscape',unit:'mm',format:'a4'});
+ const pageW=doc.internal.pageSize.getWidth(),pageH=doc.internal.pageSize.getHeight(),margin=10,tableW=pageW-margin*2;
+ const cols=[10,25,105,12,25,25,22,tableW-224];
+ const headers=['R.B.','ŠIFRA ARTIKLA','NAZIV / OPIS','JM','TRAŽENO','PREUZETO','OSTALO','STATUS'];
+ const statusText=i=>status(i)==='done'?'PREUZETO':status(i)==='partial'?'DELIMIČNO':'NIJE PREUZETO';
+ let page=1,y=0;
+ const drawPageHeader=()=>{
+   doc.setFont('helvetica','bold');doc.setFontSize(15);doc.setTextColor(25,40,65);doc.text('EVIDENCIJA PREUZIMANJA ROBE',margin,13);
+   doc.setFont('helvetica','normal');doc.setFontSize(9);doc.setTextColor(55,65,81);
+   doc.text('Lokacija: '+(state.order.note||'-')+'    Nalog: '+(state.order.number||'-')+'    Datum: '+(state.order.date||'-'),margin,20);
+   const meta2=[state.order.from?'Iz skladišta: '+state.order.from:'',state.order.to?'U skladište: '+state.order.to:''].filter(Boolean).join('    ');
+   if(meta2)doc.text(meta2,margin,25);
+   y=meta2?31:27;
+   doc.setFont('helvetica','bold');doc.setFontSize(7.5);doc.setTextColor(255,255,255);doc.setFillColor(39,62,94);
+   let x=margin;headers.forEach((h,n)=>{doc.rect(x,y,cols[n],8,'F');doc.text(h,x+2,y+5.2,{maxWidth:cols[n]-4});x+=cols[n]});
+   y+=8;
+ };
+ const footer=()=>{doc.setFont('helvetica','normal');doc.setFontSize(8);doc.setTextColor(110,118,130);doc.text('Warehouse Pickup',margin,pageH-5);doc.text('Strana '+page,pageW-margin,pageH-5,{align:'right'});};
+ drawPageHeader();
+ state.items.forEach((item,index)=>{
+   const nameLines=doc.splitTextToSize(String(item.name||''),cols[2]-4);
+   const stat= statusText(item),statusLines=doc.splitTextToSize(stat,cols[7]-4);
+   const rowH=Math.max(8,nameLines.length*3.5+4,statusLines.length*3.5+4);
+   if(y+rowH>pageH-12){footer();doc.addPage();page++;drawPageHeader();}
+   if(index%2===1){doc.setFillColor(244,247,251);doc.rect(margin,y,tableW,rowH,'F');}
+   doc.setDrawColor(210,216,225);doc.setLineWidth(.2);doc.rect(margin,y,tableW,rowH,'S');
+   let x=margin;for(let n=0;n<cols.length-1;n++){x+=cols[n];doc.line(x,y,x,y+rowH)}
+   const vals=[String(item.no),String(item.code||''),nameLines,String(item.unit||''),String(item.qty),String(item.got),String(Math.max(0,item.qty-item.got)),statusLines];
+   x=margin;doc.setFont('helvetica','normal');doc.setFontSize(8);doc.setTextColor(35,43,55);
+   vals.forEach((v,n)=>{
+     if(n===1){doc.setFont('helvetica','bold');doc.setTextColor(25,55,100)}
+     else if(n===7){doc.setFont('helvetica','bold');doc.setTextColor(status(item)==='done'?25:status(item)==='partial'?150:90,status(item)==='done'?110:status(item)==='partial'?95:100,status(item)==='done'?55:status(item)==='partial'?20:110)}
+     else {doc.setFont('helvetica','normal');doc.setTextColor(35,43,55)}
+     const lines=Array.isArray(v)?v:[v];doc.text(lines,x+2,y+4.8,{maxWidth:cols[n]-4});x+=cols[n];
+   });
+   y+=rowH;
+ });
+ footer();
+ const total=state.items.reduce((a,i)=>a+(Number(i.qty)||0),0),got=state.items.reduce((a,i)=>a+(Number(i.got)||0),0);
+ doc.setFont('helvetica','bold');doc.setFontSize(9);doc.setTextColor(35,43,55);
+ doc.text('UKUPNO: '+total+'    PREUZETO: '+got+'    OSTALO: '+Math.max(0,total-got),margin,pageH-11);
+ doc.save(exportBase()+'.pdf');
+};
 function findCode(code){code=String(code).trim();if(!code)return;let found=state.items.find(i=>i.code===code||i.barcode===code);if(!found){$('scanInfo').textContent='Artikal sa kodom '+code+' nije pronađen na nalogu. Pokušajte pretragu po šifri ili nazivu.';return} $('search').value=found.code;$('filter').value='all';render();$('scanInfo').textContent='Pronađen: '+found.code+' – '+found.name+'. Potvrdite preuzimanje u listi.';let el=document.querySelector(`[data-got="${found.no}"]`);if(el)el.scrollIntoView({behavior:'smooth',block:'center'})}
 $('findBarcode').onclick=()=>findCode($('barcodeInput').value);$('barcodeInput').addEventListener('keydown',e=>{if(e.key==='Enter')findCode(e.target.value)});let codeReader=null;$('startCamera').onclick=async()=>{if(!window.ZXing){alert('Biblioteka za skeniranje nije učitana.');return}try{codeReader=new ZXing.BrowserMultiFormatReader();$('video').classList.remove('hidden');$('scanInfo').textContent='Usmerite kameru ka bar-kodu.';await codeReader.decodeFromVideoDevice(undefined,'video',(result,err)=>{if(result){let t=result.getText();$('barcodeInput').value=t;findCode(t);codeReader.reset();$('video').classList.add('hidden')}})}catch(e){$('scanInfo').textContent='Kamera nije dostupna. Proverite dozvolu za kameru i koristite HTTPS adresu.'}};$('stopCamera').onclick=()=>{if(codeReader)codeReader.reset();$('video').classList.add('hidden')};$('scanBtn').onclick=()=>$('scanInfo').scrollIntoView({behavior:'smooth'});
 loadSaved();render();
 </script></body></html>
+ 
